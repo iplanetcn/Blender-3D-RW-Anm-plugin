@@ -35,9 +35,13 @@ def get_pose_transforms(context, arm_obj, act):
         action_fcurves = act.fcurves
 
     else:
-        slot = arm_obj.animation_data.action_slot
+        animation_data = arm_obj.animation_data
+        slot = animation_data.action_slot if animation_data else None
         channelbag = anim_utils.action_get_channelbag_for_slot(act, slot)
-        action_fcurves = channelbag.fcurves
+        action_fcurves = () if channelbag is None else channelbag.fcurves
+
+    if not action_fcurves:
+        return []
 
     bone_ids = [b for b, bone in enumerate(arm_obj.data.bones) if is_bone_taged(bone)]
     times_map = {}
@@ -57,6 +61,9 @@ def get_pose_transforms(context, arm_obj, act):
             if time not in times_map:
                 times_map[time] = set()
             times_map[time].add(bone_id)
+
+    if not times_map:
+        return []
 
     times_map[min(times_map)] = bone_ids
     times_map[max(times_map)] = bone_ids
@@ -111,7 +118,11 @@ def sort_pose_transforms(pose_transforms):
 
 def create_anm_animation(context, arm_obj, act, fps, keyframe_type):
     keyframes = []
-    sorted_pose_transforms = sort_pose_transforms(get_pose_transforms(context, arm_obj, act))
+    pose_transforms = get_pose_transforms(context, arm_obj, act)
+    if not pose_transforms:
+        return None
+
+    sorted_pose_transforms = sort_pose_transforms(pose_transforms)
     duration = 0.0
     frame_start = context.scene.frame_start
 
@@ -139,7 +150,7 @@ def create_anm_animation(context, arm_obj, act, fps, keyframe_type):
 
 def save(context, filepath, options, reporter):
     arm_obj = context.view_layer.objects.active
-    if not arm_obj or type(arm_obj.data) != bpy.types.Armature:
+    if arm_obj is None or arm_obj.type != 'ARMATURE' or arm_obj.data is None:
         reporter.error("You need to select the armature to export animation")
         return {'CANCELLED'}
 
@@ -157,6 +168,9 @@ def save(context, filepath, options, reporter):
         return {'CANCELLED'}
 
     anm_animation = create_anm_animation(context, arm_obj, act, options["fps"], options["keyframe_type"])
+    if anm_animation is None:
+        reporter.error("No keyed bones to export")
+        return {'CANCELLED'}
 
     ext = path.splitext(filepath)[-1].lower()
     if ext == ".ska":

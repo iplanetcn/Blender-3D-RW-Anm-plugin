@@ -8,124 +8,158 @@ from .types.ska import Ska
 from .types.tmo import Tmo
 
 POSEDATA_PREFIX = 'pose.bones["%s"].'
+_IDENTITY = Matrix.Identity(4)
+_LINEAR_INTERPOLATION = None
 
 
-def set_keyframe(curves, frame, values):
-    for i, c in enumerate(curves):
-        c.keyframe_points.add(1)
-        c.keyframe_points[-1].co = frame, values[i]
-        c.keyframe_points[-1].interpolation = 'LINEAR'
+def _linear_interpolation():
+    global _LINEAR_INTERPOLATION
+    if _LINEAR_INTERPOLATION is None:
+        _LINEAR_INTERPOLATION = bpy.types.Keyframe.bl_rna.properties["interpolation"].enum_items["LINEAR"].value
+    return _LINEAR_INTERPOLATION
 
 
-def translation_matrix(v):
-    return Matrix.Translation(v)
+def _write_samples(curve, samples):
+    count = len(samples)
+    if not count:
+        return
+
+    points = curve.keyframe_points
+    points.add(count)
+    coordinates = [0.0] * (count * 2)
+    for index, (frame, value) in enumerate(samples):
+        coordinates[index * 2] = frame
+        coordinates[index * 2 + 1] = value
+    points.foreach_set("co", coordinates)
+    points.foreach_set("interpolation", [_linear_interpolation()] * count)
+    curve.update()
 
 
-def local_to_basis_matrix(local_matrix, global_matrix, parent_matrix):
-    return global_matrix.inverted() @ (parent_matrix @ local_matrix)
+def _bind_action_curves(action):
+    if bpy.app.version < (4, 4, 0):
+        return action.fcurves, action.groups, None
+
+    slot = action.slots.new('OBJECT', 'ANM')
+    layer = action.layers.new("Layer")
+    strip = layer.strips.new(type='KEYFRAME')
+    channelbag = strip.channelbag(slot, ensure=True)
+    return channelbag.fcurves, channelbag.groups, slot
+
+
+def _new_fcurve(fcurves, data_path, index, group):
+    if bpy.app.version >= (5, 0, 0):
+        return fcurves.new(data_path, index=index, group_name=group.name)
+    if bpy.app.version < (4, 4, 0):
+        return fcurves.new(data_path, index=index, action_group=group.name)
+
+    curve = fcurves.new(data_path, index=index)
+    curve.group = group
+    return curve
+
+
+def _bone_basis(bone):
+    rest = bone.matrix_local
+    if bone.parent:
+        parent = bone.parent.matrix_local
+        local_rot = (parent.inverted_safe() @ rest).to_quaternion()
+    else:
+        parent = _IDENTITY
+        local_rot = rest.to_quaternion()
+    return rest.inverted() @ parent, local_rot
+
+
+def _set_object_mode(context, arm_obj, mode):
+    if arm_obj.mode == mode:
+        return
+    try:
+        if bpy.app.version >= (3, 2, 0):
+            with context.temp_override(object=arm_obj, active_object=arm_obj):
+                bpy.ops.object.mode_set(mode=mode)
+        else:
+            bpy.ops.object.mode_set(mode=mode)
+    except RuntimeError:
+        pass
 
 
 def create_action(act_name, arm_obj, rw_animation: AnmAnimation, options, reporter):
     fps = options["fps"]
     location_scale = options["location_scale"]
+    bones = arm_obj.data.bones
 
     act = bpy.data.actions.new(act_name)
-    curves_loc, curves_rot = [], []
-    prev_rots = {}
+    action_fcurves, action_groups, slot = _bind_action_curves(act)
+
+    bases = []
+    prev_rots = [None] * len(bones)
     bones_map = {}
-
-    missing_bones = set()
-    need_bones_num = 0
-
-    if bpy.app.version < (4, 4, 0):
-        action_fcurves = act.fcurves
-        action_groups = act.groups
-
-    else:
-        slot = act.slots.new(id_type='OBJECT', name='ANM')
-
-        layer = act.layers.new('Layer')
-        strip = layer.strips.new(type='KEYFRAME')
-        channelbag = strip.channelbag(slot, ensure=True)
-
-        action_fcurves = channelbag.fcurves
-        action_groups = channelbag.groups
-
-    for bone_id, bone in enumerate(arm_obj.data.bones):
-        g = action_groups.new(name=bone.name)
-        cl = [action_fcurves.new(data_path=(POSEDATA_PREFIX % bone.name) + 'location', index=i) for i in range(3)]
-        cr = [action_fcurves.new(data_path=(POSEDATA_PREFIX % bone.name) + 'rotation_quaternion', index=i) for i in range(4)]
-
-        for c in cl + cr:
-            c.group = g
-
-        curves_loc.append(cl)
-        curves_rot.append(cr)
-
+    for bone_id, bone in enumerate(bones):
         pose_bone = arm_obj.pose.bones[bone.name]
         pose_bone.rotation_mode = 'QUATERNION'
         pose_bone.location = (0, 0, 0)
         pose_bone.rotation_quaternion = (1, 0, 0, 0)
-
-        prev_rots[bone] = None
+        bases.append(_bone_basis(bone))
 
         bone_tag = bone.get("bone_id")
         if bone_tag is not None:
             bones_map[bone_tag] = bone_id
 
-    for kf in rw_animation.keyframes:
+    location_samples = {}
+    rotation_samples = {}
+    missing_bones = set()
+    need_bones_num = 0
 
+    for kf in rw_animation.keyframes:
         if kf.is_indexed_bones():
             bone_id = kf.bone_id
-            if bone_id >= len(arm_obj.data.bones):
-                need_bones_num = max(need_bones_num, bone_id + 1 - len(arm_obj.data.bones))
+            if bone_id >= len(bones):
+                need_bones_num = max(need_bones_num, bone_id + 1 - len(bones))
                 continue
-
         else:
             bone_id = bones_map.get(kf.bone_id)
             if bone_id is None:
                 missing_bones.add(kf.bone_id)
                 continue
 
-        bone = arm_obj.data.bones[bone_id]
         frame = kf.time * fps
-        pos, rot = None, None
-
-        if not kf.is_pose_space():
-            rest_mat = bone.matrix_local
-            if bone.parent:
-                parent_mat = bone.parent.matrix_local
-                local_rot = (parent_mat.inverted_safe() @ rest_mat).to_quaternion()
-            else:
-                parent_mat = Matrix.Identity(4)
-                local_rot = rest_mat.to_quaternion()
-
-            if kf.pos is not None:
-                mat = translation_matrix(kf.pos)
-                mat_basis = local_to_basis_matrix(mat, rest_mat, parent_mat)
-                pos = mat_basis.to_translation()
-
-            if kf.rot is not None:
-                rot = local_rot.rotation_difference(kf.rot)
-
-        else:
-            pos = kf.pos * location_scale
+        if kf.is_pose_space():
+            pos = None if kf.pos is None else kf.pos * location_scale
             rot = kf.rot
+        else:
+            to_basis, local_rot = bases[bone_id]
+            pos = None if kf.pos is None else (to_basis @ Matrix.Translation(kf.pos)).to_translation()
+            rot = None if kf.rot is None else local_rot.rotation_difference(kf.rot)
 
         if pos is not None:
-            set_keyframe(curves_loc[bone_id], frame, pos)
+            location_samples.setdefault(bone_id, []).append((frame, pos.x, pos.y, pos.z))
 
         if rot is not None:
-            # Correction opposite direction of rotation
-            prev_rot = prev_rots[bone]
-            if prev_rot:
+            prev_rot = prev_rots[bone_id]
+            if prev_rot is not None:
                 alt_rot = rot.copy()
                 alt_rot.negate()
                 if rot.rotation_difference(prev_rot).angle > alt_rot.rotation_difference(prev_rot).angle:
                     rot = alt_rot
-            prev_rots[bone] = rot
+            prev_rots[bone_id] = rot
+            rotation_samples.setdefault(bone_id, []).append((frame, rot.w, rot.x, rot.y, rot.z))
 
-            set_keyframe(curves_rot[bone_id], frame, rot)
+    animated_bone_ids = set(location_samples) | set(rotation_samples)
+    for bone_id, bone in enumerate(bones):
+        if bone_id not in animated_bone_ids:
+            continue
+        group = action_groups.new(name=bone.name)
+        data_prefix = POSEDATA_PREFIX % bone.name
+
+        locations = location_samples.get(bone_id)
+        if locations:
+            for index in range(3):
+                curve = _new_fcurve(action_fcurves, data_prefix + "location", index, group)
+                _write_samples(curve, [(frame, values[index]) for frame, *values in locations])
+
+        rotations = rotation_samples.get(bone_id)
+        if rotations:
+            for index in range(4):
+                curve = _new_fcurve(action_fcurves, data_prefix + "rotation_quaternion", index, group)
+                _write_samples(curve, [(frame, values[index]) for frame, *values in rotations])
 
     if need_bones_num:
         reporter.warning("The armature is missing %d bones for action" % need_bones_num, act.name)
@@ -133,12 +167,12 @@ def create_action(act_name, arm_obj, rw_animation: AnmAnimation, options, report
     if missing_bones:
         reporter.warning("No bones were found with ID:", ", ".join(str(idx) for idx in missing_bones), "for action", act.name)
 
-    return act
+    return act, slot
 
 
 def load(context, filepath, options, reporter):
     arm_obj = context.view_layer.objects.active
-    if not arm_obj or type(arm_obj.data) != bpy.types.Armature:
+    if arm_obj is None or arm_obj.type != 'ARMATURE' or arm_obj.data is None:
         return
 
     rw_animations = []
@@ -183,19 +217,19 @@ def load(context, filepath, options, reporter):
     if not animation_data:
         animation_data = arm_obj.animation_data_create()
 
-    bpy.ops.object.mode_set(mode='POSE')
+    _set_object_mode(context, arm_obj, 'POSE')
 
     context.scene.frame_start = 0
     for anim in rw_animations:
-        act = create_action(path.basename(filepath), arm_obj, anim, options, reporter)
+        act, slot = create_action(path.basename(filepath), arm_obj, anim, options, reporter)
         animation_data.action = act
-        if bpy.app.version >= (4, 4, 0):
-            animation_data.action_slot = act.slots[-1]
+        if slot is not None:
+            animation_data.action_slot = slot
         context.scene.frame_end = int(anim.duration * options["fps"])
 
         if rw_version is not None:
             act['dragonff_rw_version'] = rw_version
 
-    bpy.ops.object.mode_set(mode='OBJECT')
+    _set_object_mode(context, arm_obj, 'OBJECT')
 
     reporter.imported_actions_num += len(rw_animations)

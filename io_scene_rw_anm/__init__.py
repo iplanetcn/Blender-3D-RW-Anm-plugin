@@ -16,7 +16,7 @@ from .types.common import unpack_rw_lib_id, pack_rw_lib_id
 bl_info = {
     "name": "RenderWare Animation",
     "author": "Psycrow",
-    "version": (0, 4, 2),
+    "version": (0, 4, 3),
     "blender": (2, 81, 0),
     "location": "File > Import-Export",
     "description": "Import / Export RenderWare Animation (.anm, .ska)",
@@ -56,7 +56,11 @@ class ImportRenderWareAnm(bpy.types.Operator, ImportHelper):
         min=0.0,
     )
 
-    files: CollectionProperty(type=bpy.types.PropertyGroup)
+    directory: StringProperty(subtype='DIR_PATH', options={'HIDDEN'})
+    files: CollectionProperty(
+        type=bpy.types.OperatorFileListElement,
+        options={'HIDDEN', 'SKIP_SAVE'},
+    )
 
     def draw(self, context):
         layout = self.layout
@@ -79,20 +83,26 @@ class ImportRenderWareAnm(bpy.types.Operator, ImportHelper):
         }
 
         arm_obj = context.view_layer.objects.active
-        if not arm_obj or type(arm_obj.data) != bpy.types.Armature:
+        if arm_obj is None or arm_obj.type != 'ARMATURE' or arm_obj.data is None:
             reporter.error("You need to select the armature to import animation")
             reporter.show()
             return {'CANCELLED'}
 
-        files_dir = Path(self.filepath)
-        for selection in self.files:
-            file_path = Path(files_dir.parent, selection.name)
-            file_ext = file_path.suffix.lower()
-            if file_ext in (".ska", ".tmo") or file_ext[-3:] == "anm":
+        for file_path in self._selected_paths():
+            if _is_animation_path(file_path):
                 import_rw_anm.load(context, file_path, options, reporter)
 
         reporter.show()
         return {'FINISHED'}
+
+    def _selected_paths(self):
+        directory = Path(self.directory) if self.directory else Path(self.filepath).parent
+        names = [selection.name for selection in self.files if selection.name]
+        if names:
+            return [directory / name for name in names]
+        if self.filepath:
+            return [Path(self.filepath)]
+        return []
 
 
 class ExportRenderWareAnm(bpy.types.Operator, ExportHelper):
@@ -160,7 +170,7 @@ class ExportRenderWareAnm(bpy.types.Operator, ExportHelper):
 
     def invoke(self, context, event):
         arm_obj = context.view_layer.objects.active
-        if arm_obj and type(arm_obj.data) == bpy.types.Armature:
+        if arm_obj is not None and arm_obj.type == 'ARMATURE' and arm_obj.data is not None:
             animation_data = arm_obj.animation_data
             if animation_data and animation_data.action and 'dragonff_rw_version' in animation_data.action:
                 rw_version = animation_data.action['dragonff_rw_version']
@@ -210,7 +220,6 @@ class ExportRenderWareSka(bpy.types.Operator, ExportHelper):
         layout = self.layout
         col = layout.column()
         col.alignment = 'CENTER'
-        col.prop(self, "keyframe_type")
         col.prop(self, "fps")
 
     def execute(self, context):
@@ -237,6 +246,11 @@ class OBJECT_MT_RWAnimExportChoice(bpy.types.Menu):
                                 text="RenderWare Animation (.anm)")
             self.layout.operator(ExportRenderWareSka.bl_idname,
                                 text="RenderWare Animation (.ska)")
+
+
+def _is_animation_path(file_path):
+    extension = file_path.suffix.lower()
+    return extension in (".ska", ".tmo") or extension.endswith("anm")
 
 
 def menu_func_import(self, context):
