@@ -16,7 +16,7 @@ from .types.common import unpack_rw_lib_id, pack_rw_lib_id
 bl_info = {
     "name": "RenderWare Animation",
     "author": "Psycrow",
-    "version": (0, 4, 3),
+    "version": (0, 4, 4),
     "blender": (2, 81, 0),
     "location": "File > Import-Export",
     "description": "Import / Export RenderWare Animation (.anm, .ska)",
@@ -56,11 +56,13 @@ class ImportRenderWareAnm(bpy.types.Operator, ImportHelper):
         min=0.0,
     )
 
-    directory: StringProperty(subtype='DIR_PATH', options={'HIDDEN'})
+    directory: StringProperty(subtype='DIR_PATH', options={'HIDDEN', 'SKIP_SAVE'})
     files: CollectionProperty(
+        name="File Path",
         type=bpy.types.OperatorFileListElement,
         options={'HIDDEN', 'SKIP_SAVE'},
     )
+    armature_name: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
 
     def draw(self, context):
         layout = self.layout
@@ -82,27 +84,68 @@ class ImportRenderWareAnm(bpy.types.Operator, ImportHelper):
             "location_scale": self.location_scale,
         }
 
-        arm_obj = context.view_layer.objects.active
-        if arm_obj is None or arm_obj.type != 'ARMATURE' or arm_obj.data is None:
+        arm_obj = self._armature(context)
+        if arm_obj is None:
             reporter.error("You need to select the armature to import animation")
             reporter.show()
             return {'CANCELLED'}
 
-        for file_path in self._selected_paths():
-            if _is_animation_path(file_path):
+        context.view_layer.objects.active = arm_obj
+        paths = [path for path in self._selected_paths() if _is_animation_path(path)]
+        if not paths:
+            reporter.error("No animation file was selected")
+            reporter.show()
+            return {'CANCELLED'}
+
+        for file_path in paths:
+            try:
                 import_rw_anm.load(context, file_path, options, reporter)
+            except Exception as exc:
+                reporter.error(file_path.name, exc)
+
+        if reporter.imported_actions_num == 0 and not reporter._errors:
+            reporter.error("No animation was imported")
 
         reporter.show()
-        return {'FINISHED'}
+        return {'FINISHED'} if reporter.imported_actions_num else {'CANCELLED'}
+
+    def invoke(self, context, event):
+        arm_obj = context.view_layer.objects.active
+        if arm_obj is not None and arm_obj.type == 'ARMATURE':
+            self.armature_name = arm_obj.name
+        return super().invoke(context, event)
+
+    def _armature(self, context):
+        active = context.view_layer.objects.active
+        if active is not None and active.type == 'ARMATURE' and active.data is not None:
+            return active
+        if self.armature_name:
+            found = bpy.data.objects.get(self.armature_name)
+            if found is not None and found.type == 'ARMATURE' and found.data is not None:
+                return found
+        for obj in context.view_layer.objects:
+            if obj.type == 'ARMATURE' and obj.select_get() and obj.data is not None:
+                return obj
+        return None
 
     def _selected_paths(self):
-        directory = Path(self.directory) if self.directory else Path(self.filepath).parent
-        names = [selection.name for selection in self.files if selection.name]
-        if names:
-            return [directory / name for name in names]
-        if self.filepath:
-            return [Path(self.filepath)]
-        return []
+        filepath = bpy.path.abspath(self.filepath) if self.filepath else ""
+        directory = bpy.path.abspath(self.directory) if self.directory else ""
+        if not directory and filepath:
+            directory = str(Path(filepath).parent)
+
+        paths = []
+        for selection in self.files:
+            name = selection.name[2:] if selection.name.startswith("//") else selection.name
+            if not name:
+                continue
+            candidate = Path(bpy.path.abspath(str(Path(directory) / name))) if directory else Path(name)
+            if candidate.is_file():
+                paths.append(candidate)
+
+        if not paths and filepath and Path(filepath).is_file():
+            paths.append(Path(filepath))
+        return paths
 
 
 class ExportRenderWareAnm(bpy.types.Operator, ExportHelper):

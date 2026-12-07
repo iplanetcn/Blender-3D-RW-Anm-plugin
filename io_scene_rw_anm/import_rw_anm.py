@@ -167,6 +167,9 @@ def create_action(act_name, arm_obj, rw_animation: AnmAnimation, options, report
     if missing_bones:
         reporter.warning("No bones were found with ID:", ", ".join(str(idx) for idx in missing_bones), "for action", act.name)
 
+    if slot is not None:
+        act.slots.active = slot
+
     return act, slot
 
 
