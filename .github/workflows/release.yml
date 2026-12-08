@@ -19,38 +19,36 @@ jobs:
         id: package
         run: |
           set -euo pipefail
-
-          version="$(python3 - <<'PY'
-          import ast
+          python3 - <<'PY'
+          import os
+          import tomllib
+          import zipfile
           from pathlib import Path
 
-          tree = ast.parse(Path("io_scene_rw_anm/__init__.py").read_text())
-          for node in tree.body:
-              if not isinstance(node, ast.Assign):
-                  continue
-              for target in node.targets:
-                  if isinstance(target, ast.Name) and target.id == "bl_info":
-                      info = ast.literal_eval(node.value)
-                      print(".".join(str(part) for part in info["version"]))
-                      raise SystemExit
-          raise SystemExit("bl_info version not found")
+          root = Path("io_scene_rw_anm")
+          with root.joinpath("blender_manifest.toml").open("rb") as handle:
+              version = tomllib.load(handle)["version"]
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          tag_version = tag.removeprefix("v")
+          if tag_version != version:
+              raise SystemExit(f"Tag {tag} does not match manifest version {version}")
+
+          archive = Path(f"io_scene_rw_anm-{version}.zip")
+          with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              for path in sorted(root.rglob("*")):
+                  if not path.is_file():
+                      continue
+                  if "__pycache__" in path.parts or path.suffix == ".pyc" or path.name == ".DS_Store":
+                      continue
+                  zf.write(path, path.relative_to(root).as_posix())
+              if "blender_manifest.toml" not in zf.namelist():
+                  raise SystemExit("blender_manifest.toml is not at the archive root")
+
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as handle:
+              handle.write(f"archive={archive}\n")
+              handle.write(f"version={version}\n")
           PY
-          )"
-
-          tag_version="${GITHUB_REF_NAME#v}"
-          if [ "$tag_version" != "$version" ]; then
-            echo "Tag ${GITHUB_REF_NAME} does not match bl_info version ${version}"
-            exit 1
-          fi
-
-          archive="io_scene_rw_anm-${version}.zip"
-          zip -r "$archive" io_scene_rw_anm \
-            -x "*/__pycache__/*" \
-            -x "*.pyc" \
-            -x "*/.DS_Store"
-
-          echo "archive=${archive}" >> "$GITHUB_OUTPUT"
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
 
       - name: Publish GitHub release
         env:

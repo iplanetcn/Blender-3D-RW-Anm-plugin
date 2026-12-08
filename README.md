@@ -20,5 +20,5 @@ For a more accurate animation export, it is proposed to snap keyframes in the ti
 
 ## Requirements
 
-* Blender 3D (2.81 and higher)
+* Blender 3D (4.2 and higher)
 * [DragonFF](https://github.com/Parik27/DragonFF)

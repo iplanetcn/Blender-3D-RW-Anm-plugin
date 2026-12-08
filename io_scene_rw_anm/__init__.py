@@ -17,7 +17,7 @@ bl_info = {
     "name": "RenderWare Animation",
     "author": "Psycrow",
     "version": (0, 4, 4),
-    "blender": (2, 81, 0),
+    "blender": (4, 2, 0),
     "location": "File > Import-Export",
     "description": "Import / Export RenderWare Animation (.anm, .ska)",
     "warning": "",

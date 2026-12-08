@@ -1,0 +1,14 @@
+schema_version = "1.0.0"
+
+id = "io_scene_rw_anm"
+version = "0.4.4"
+name = "RenderWare Animation"
+tagline = "Import and export RenderWare animations"
+maintainer = "Psycrow"
+type = "add-on"
+
+blender_version_min = "4.2.0"
+license = ["SPDX:GPL-2.0-or-later"]
+tags = ["Import-Export", "Animation"]
+
+website = "https://github.com/iplanetcn/Blender-3D-RW-Anm-plugin"
