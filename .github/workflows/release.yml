@@ -1,0 +1,70 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Package addon
+        id: package
+        run: |
+          set -euo pipefail
+
+          version="$(python3 - <<'PY'
+          import ast
+          from pathlib import Path
+
+          tree = ast.parse(Path("io_scene_rw_anm/__init__.py").read_text())
+          for node in tree.body:
+              if not isinstance(node, ast.Assign):
+                  continue
+              for target in node.targets:
+                  if isinstance(target, ast.Name) and target.id == "bl_info":
+                      info = ast.literal_eval(node.value)
+                      print(".".join(str(part) for part in info["version"]))
+                      raise SystemExit
+          raise SystemExit("bl_info version not found")
+          PY
+          )"
+
+          tag_version="${GITHUB_REF_NAME#v}"
+          if [ "$tag_version" != "$version" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match bl_info version ${version}"
+            exit 1
+          fi
+
+          archive="io_scene_rw_anm-${version}.zip"
+          zip -r "$archive" io_scene_rw_anm \
+            -x "*/__pycache__/*" \
+            -x "*.pyc" \
+            -x "*/.DS_Store"
+
+          echo "archive=${archive}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          archive="${{ steps.package.outputs.archive }}"
+          tag="${GITHUB_REF_NAME}"
+
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" "$archive" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$tag" "$archive" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$tag" \
+              --generate-notes
+          fi
